@@ -10,44 +10,93 @@ import { inflateRawSync } from 'node:zlib';
 const NAMES = ['META-INF/neoforge.mods.toml', 'META-INF/mods.toml'];
 const FABRIC = ['fabric.mod.json'];
 
+// Только ZIP32. Не выделяем память по размеру из архива без проверки файла и фиксированного предела.
+const MAX_DIRECTORY_BYTES = 16 * 1024 * 1024;
+const MAX_ENTRY_BYTES = 16 * 1024 * 1024;
+
 function readAt(fd, pos, len) {
   const buf = Buffer.alloc(len);
-  const n = fs.readSync(fd, buf, 0, len, pos);
-  return buf.subarray(0, n);
+  let done = 0;
+  while (done < len) {
+    const n = fs.readSync(fd, buf, done, len - done, pos + done);
+    if (!n) return null;
+    done += n;
+  }
+  return buf;
 }
 
-/** Содержимое файла из zip или null; из нескольких имён — первое по порядку wanted, а не по порядку в архиве */
+function endRecord(tail) {
+  if (!tail) return -1;
+  for (let p = tail.length - 22; p >= 0; p--) {
+    if (tail.readUInt32LE(p) === 0x06054b50 && p + 22 + tail.readUInt16LE(p + 20) === tail.length) return p;
+  }
+  return -1;
+}
+
+/** Содержимое файла из zip или null; из нескольких имён — первое по порядку wanted, а не по порядку в архиве. */
 export function readZipEntry(file, wanted) {
   const fd = fs.openSync(file, 'r');
   try {
-    const size = fs.fstatSync(fd).size;
-    const tailLen = Math.min(size, 65557);
-    const tail = readAt(fd, size - tailLen, tailLen);
-    const eocd = tail.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
-    if (eocd < 0) return null;
+    const stats = fs.fstatSync(fd);
+    if (!stats.isFile()) return null;
+    const tailLen = Math.min(stats.size, 65557);
+    const tailOff = stats.size - tailLen;
+    const tail = readAt(fd, tailOff, tailLen);
+    const eocd = endRecord(tail);
+    if (eocd < 0 || tail.readUInt16LE(eocd + 4) || tail.readUInt16LE(eocd + 6)) return null;
+    const count = tail.readUInt16LE(eocd + 10);
+    if (count === 0xffff || count !== tail.readUInt16LE(eocd + 8)) return null;
     const cdSize = tail.readUInt32LE(eocd + 12);
     const cdOffset = tail.readUInt32LE(eocd + 16);
+    if (cdSize > MAX_DIRECTORY_BYTES || cdOffset + cdSize > tailOff + eocd) return null;
     const cd = readAt(fd, cdOffset, cdSize);
+    if (!cd) return null;
     const found = new Map();
-    for (let p = 0; p + 46 <= cd.length && cd.readUInt32LE(p) === 0x02014b50;) {
-      const method = cd.readUInt16LE(p + 10);
-      const compSize = cd.readUInt32LE(p + 20);
-      const nameLen = cd.readUInt16LE(p + 28);
-      const extraLen = cd.readUInt16LE(p + 30);
-      const commentLen = cd.readUInt16LE(p + 32);
-      const local = cd.readUInt32LE(p + 42);
-      const name = cd.subarray(p + 46, p + 46 + nameLen).toString('utf8');
-      p += 46 + nameLen + extraLen + commentLen;
-      if (wanted.includes(name)) found.set(name, { method, compSize, local });
+    const names = new Set(wanted);
+    let p = 0;
+    for (let i = 0; i < count; i++) {
+      if (p + 46 > cd.length || cd.readUInt32LE(p) !== 0x02014b50) return null;
+      const nameStart = p + 46;
+      const nameEnd = nameStart + cd.readUInt16LE(p + 28);
+      const next = nameEnd + cd.readUInt16LE(p + 30) + cd.readUInt16LE(p + 32);
+      if (next > cd.length || cd.readUInt16LE(p + 34)) return null;
+      const name = cd.toString('utf8', nameStart, nameEnd);
+      if (names.has(name)) {
+        found.set(name, {
+          flags: cd.readUInt16LE(p + 8),
+          method: cd.readUInt16LE(p + 10),
+          compSize: cd.readUInt32LE(p + 20),
+          size: cd.readUInt32LE(p + 24),
+          local: cd.readUInt32LE(p + 42),
+        });
+      }
+      p = next;
     }
     for (const name of wanted) {
       const e = found.get(name);
       if (!e) continue;
-      const { method, compSize, local } = e;
+      const { flags, method, compSize, size, local } = e;
+      if (
+        flags & 1 ||
+        (method !== 0 && method !== 8) ||
+        compSize > MAX_ENTRY_BYTES ||
+        size > MAX_ENTRY_BYTES ||
+        local + 30 > cdOffset
+      )
+        return null;
       const lh = readAt(fd, local, 30);
+      if (!lh || lh.readUInt32LE(0) !== 0x04034b50 || lh.readUInt16LE(6) & 1 || lh.readUInt16LE(8) !== method)
+        return null;
       const dataStart = local + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28);
+      if (dataStart + compSize > cdOffset) return null;
       const data = readAt(fd, dataStart, compSize);
-      return method === 0 ? data : method === 8 ? inflateRawSync(data) : null;
+      if (!data) return null;
+      try {
+        const buf = method === 0 ? data : inflateRawSync(data, { maxOutputLength: Math.max(size, 1) });
+        return buf.length === size ? buf : null;
+      } catch {
+        return null;
+      }
     }
     return null;
   } finally {

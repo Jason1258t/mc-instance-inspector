@@ -25,13 +25,23 @@ export function gameDirOf(dir) {
   return isInstance(dir) ? dir : null;
 }
 
+function launcherPaths({ home, platform, appData, xdgDataHome } = {}) {
+  // При явных home/platform окружение хоста не должно подменять пути фикстуры или другого пользователя.
+  const native = home === undefined && platform === undefined;
+  home ??= os.homedir();
+  platform ??= process.platform;
+  return {
+    home,
+    platform,
+    appData: (appData ?? (native ? process.env.APPDATA : '')) || path.join(home, 'AppData', 'Roaming'),
+    xdgDataHome: (xdgDataHome ?? (native ? process.env.XDG_DATA_HOME : '')) || path.join(home, '.local', 'share'),
+  };
+}
+
 /** Где лаунчеры обычно держат инстансы */
-function launcherRoots() {
-  const home = os.homedir();
-  const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+function launcherRoots({ home, platform, appData, xdgDataHome }) {
   const mac = path.join(home, 'Library', 'Application Support');
-  const xdg = process.env.XDG_DATA_HOME || path.join(home, '.local', 'share');
-  const base = process.platform === 'win32' ? appData : process.platform === 'darwin' ? mac : xdg;
+  const base = platform === 'win32' ? appData : platform === 'darwin' ? mac : xdgDataHome;
   return [
     path.join(base, 'PrismLauncher', 'instances'),
     path.join(base, 'MultiMC', 'instances'),
@@ -45,26 +55,29 @@ function launcherRoots() {
 }
 
 /** Папка официального лаунчера и TLauncher по умолчанию (.minecraft) */
-export function defaultMinecraftDir() {
-  const home = os.homedir();
-  if (process.platform === 'win32')
-    return path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), '.minecraft');
-  if (process.platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'minecraft');
+export function defaultMinecraftDir(options) {
+  return minecraftDirOf(launcherPaths(options));
+}
+
+function minecraftDirOf({ home, platform, appData }) {
+  if (platform === 'win32') return path.join(appData, '.minecraft');
+  if (platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'minecraft');
   return path.join(home, '.minecraft');
 }
 
 /** Найденные инстансы: [{ name, dir, launcher }] — только с модами */
-export function findInstances() {
+export function findInstances(options = {}) {
+  const paths = launcherPaths(options);
   const out = [];
   // TLauncher (и tfc init --launcher): папка версии в .minecraft/versions/<имя> — она же папка игры
-  const versions = path.join(defaultMinecraftDir(), 'versions');
+  const versions = path.join(options.minecraftDir ?? minecraftDirOf(paths), 'versions');
   if (isDir(versions))
     for (const e of fs.readdirSync(versions, { withFileTypes: true })) {
       const dir = path.join(versions, e.name);
       if (e.isDirectory() && isDir(path.join(dir, 'mods')))
         out.push({ name: e.name, dir, launcher: 'TLauncher / .minecraft' });
     }
-  for (const root of launcherRoots()) {
+  for (const root of options.launcherRoots ?? launcherRoots(paths)) {
     if (!isDir(root)) continue;
     for (const e of fs.readdirSync(root, { withFileTypes: true })) {
       if (!e.isDirectory() || e.name.startsWith('.')) continue;
