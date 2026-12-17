@@ -1,7 +1,6 @@
 {
   "name": "@jason1258t/mc-instance-inspector",
   "version": "0.1.0",
-  "private": true,
   "description": "Обнаружение Minecraft-инстансов и чтение метаданных модов из jar.",
   "type": "module",
   "license": "MIT",
