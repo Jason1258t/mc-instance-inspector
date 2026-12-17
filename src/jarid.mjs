@@ -3,104 +3,31 @@
  * старого jar с тем же id под другим именем: два jar одного мода — игра не запустится.
  * Читает из zip только оглавление и один файл, а не весь jar.
  */
-import fs from 'node:fs';
+import { zipEntries, zipRead } from '@jason1258t/mc-resources';
 import path from 'node:path';
-import { inflateRawSync } from 'node:zlib';
 
 const NAMES = ['META-INF/neoforge.mods.toml', 'META-INF/mods.toml'];
 const FABRIC = ['fabric.mod.json'];
+const METADATA_LIMITS = Object.freeze({ maxBytes: 16 * 1024 * 1024 });
 
-// Только ZIP32. Не выделяем память по размеру из архива без проверки файла и фиксированного предела.
-const MAX_DIRECTORY_BYTES = 16 * 1024 * 1024;
-const MAX_ENTRY_BYTES = 16 * 1024 * 1024;
-
-function readAt(fd, pos, len) {
-  const buf = Buffer.alloc(len);
-  let done = 0;
-  while (done < len) {
-    const n = fs.readSync(fd, buf, done, len - done, pos + done);
-    if (!n) return null;
-    done += n;
-  }
-  return buf;
-}
-
-function endRecord(tail) {
-  if (!tail) return -1;
-  for (let p = tail.length - 22; p >= 0; p--) {
-    if (tail.readUInt32LE(p) === 0x06054b50 && p + 22 + tail.readUInt16LE(p + 20) === tail.length) return p;
-  }
-  return -1;
-}
-
-/** Содержимое файла из zip или null; из нескольких имён — первое по порядку wanted, а не по порядку в архиве. */
+/** Содержимое первого подходящего имени в wanted; повторную запись имени берём последней. */
 export function readZipEntry(file, wanted) {
-  const fd = fs.openSync(file, 'r');
   try {
-    const stats = fs.fstatSync(fd);
-    if (!stats.isFile()) return null;
-    const tailLen = Math.min(stats.size, 65557);
-    const tailOff = stats.size - tailLen;
-    const tail = readAt(fd, tailOff, tailLen);
-    const eocd = endRecord(tail);
-    if (eocd < 0 || tail.readUInt16LE(eocd + 4) || tail.readUInt16LE(eocd + 6)) return null;
-    const count = tail.readUInt16LE(eocd + 10);
-    if (count === 0xffff || count !== tail.readUInt16LE(eocd + 8)) return null;
-    const cdSize = tail.readUInt32LE(eocd + 12);
-    const cdOffset = tail.readUInt32LE(eocd + 16);
-    if (cdSize > MAX_DIRECTORY_BYTES || cdOffset + cdSize > tailOff + eocd) return null;
-    const cd = readAt(fd, cdOffset, cdSize);
-    if (!cd) return null;
-    const found = new Map();
     const names = new Set(wanted);
-    let p = 0;
-    for (let i = 0; i < count; i++) {
-      if (p + 46 > cd.length || cd.readUInt32LE(p) !== 0x02014b50) return null;
-      const nameStart = p + 46;
-      const nameEnd = nameStart + cd.readUInt16LE(p + 28);
-      const next = nameEnd + cd.readUInt16LE(p + 30) + cd.readUInt16LE(p + 32);
-      if (next > cd.length || cd.readUInt16LE(p + 34)) return null;
-      const name = cd.toString('utf8', nameStart, nameEnd);
-      if (names.has(name)) {
-        found.set(name, {
-          flags: cd.readUInt16LE(p + 8),
-          method: cd.readUInt16LE(p + 10),
-          compSize: cd.readUInt32LE(p + 20),
-          size: cd.readUInt32LE(p + 24),
-          local: cd.readUInt32LE(p + 42),
-        });
-      }
-      p = next;
-    }
+    const found = new Map(
+      zipEntries(file, METADATA_LIMITS)
+        .filter((entry) => names.has(entry.name))
+        .map((entry) => [entry.name, entry]),
+    );
     for (const name of wanted) {
-      const e = found.get(name);
-      if (!e) continue;
-      const { flags, method, compSize, size, local } = e;
-      if (
-        flags & 1 ||
-        (method !== 0 && method !== 8) ||
-        compSize > MAX_ENTRY_BYTES ||
-        size > MAX_ENTRY_BYTES ||
-        local + 30 > cdOffset
-      )
-        return null;
-      const lh = readAt(fd, local, 30);
-      if (!lh || lh.readUInt32LE(0) !== 0x04034b50 || lh.readUInt16LE(6) & 1 || lh.readUInt16LE(8) !== method)
-        return null;
-      const dataStart = local + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28);
-      if (dataStart + compSize > cdOffset) return null;
-      const data = readAt(fd, dataStart, compSize);
-      if (!data) return null;
-      try {
-        const buf = method === 0 ? data : inflateRawSync(data, { maxOutputLength: Math.max(size, 1) });
-        return buf.length === size ? buf : null;
-      } catch {
-        return null;
-      }
+      const entry = found.get(name);
+      if (entry) return zipRead(file, entry, METADATA_LIMITS);
     }
     return null;
-  } finally {
-    fs.closeSync(fd);
+  } catch (error) {
+    // Ошибки открытия по-прежнему видны прямому вызову; функции mod* возвращают пустой результат.
+    if (['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR'].includes(error?.code)) throw error;
+    return null;
   }
 }
 
