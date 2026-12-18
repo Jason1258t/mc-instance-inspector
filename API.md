@@ -15,14 +15,9 @@ Git-история этих файлов (авторы, даты, сообщен
 
 ## Зависимости
 
-Модули импортируют только встроенные модули Node.js:
-
-- `node:fs`
-- `node:os`
-- `node:path`
-- `node:zlib`
-
-и друг друга (`src/detect.mjs` импортирует `./jarid.mjs`).
+Определение инстансов использует встроенные `node:fs`, `node:os` и `node:path`.
+Архивы читает `@jason1258t/mc-resources@0.1.1` с явным лимитом 16 МиБ на каталог, сжатые и распакованные
+данные. Инспектор выбирает имена в порядке `wanted` и последнюю запись каждого имени в каталоге.
 
 **Нет зависимостей от:**
 
@@ -53,13 +48,13 @@ Git-история этих файлов (авторы, даты, сообщен
 
 Ищет папку игры внутри инстанса лаунчера (Prism/MultiMC хранят игру в `instances/<имя>/minecraft` или `.minecraft`). Возвращает найденный путь или `null`.
 
-### `defaultMinecraftDir(): string`
+### `defaultMinecraftDir(options?): string`
 
-Возвращает дефолтную папку `.minecraft` в зависимости от платформы (Windows/APPDATA, macOS/Application Support, Linux/.minecraft).
+Возвращает дефолтную папку `.minecraft` в зависимости от платформы (Windows/APPDATA, macOS/Application Support, Linux/.minecraft). Доступны явные `options.home`, `options.platform`, `options.appData`.
 
-### `findInstances(): Array<{ name: string, dir: string, launcher: string }>`
+### `findInstances(options?): Array<{ name: string, dir: string, launcher: string }>`
 
-Находит инстансы с модами: версии TLauncher в `.minecraft/versions/` и профили лаунчеров (PrismLauncher, MultiMC, Modrinth, Theseus, ATLauncher, CurseForge). Возвращает массив `{ name, dir, launcher }`.
+Находит инстансы с модами: версии TLauncher в `.minecraft/versions/` и профили лаунчеров (PrismLauncher, MultiMC, Modrinth, Theseus, ATLauncher, CurseForge). Возвращает массив `{ name, dir, launcher }`. Без аргументов сохраняет прежний поиск. Дополнительно к параметрам `defaultMinecraftDir` принимает `xdgDataHome`, `minecraftDir` (включает поиск в `versions/` этого корня) и `launcherRoots` (строковый массив каталогов профилей вместо стандартного списка). По явному `home` или `platform` переменные APPDATA/XDG_DATA_HOME берутся только из явных параметров, не с хоста.
 
 ### `installedNeoforge({ instance, launcher }): string | null`
 
@@ -75,7 +70,7 @@ Git-история этих файлов (авторы, даты, сообщен
 
 ### `findWorlds(dir: string): Array<{ name: string, dir: string, mtime: number }>`
 
-Миры папки: для сервера — `level-name` из `server.properties`, для клиента — `saves/*`. Отсортировано по времени изменения (новые 먼저).
+Миры папки: для сервера — `level-name` из `server.properties`, для клиента — `saves/*`. Отсортировано по времени изменения (сначала новые).
 
 ### `detectVersions(instanceDir: string): { mc: string | null, loader: string | null }`
 
@@ -87,13 +82,13 @@ Git-история этих файлов (авторы, даты, сообщен
 
 ### `readZipEntry(file: string, wanted: string[]): Buffer | null`
 
-Читает содержимое файла из zip по центральному каталогу (EOCD). Из нескольких имён `wanted` возвращает первое по порядку `wanted`, а не по порядку в архиве. Поддерживает методы сжатия 0 (хранение) и 8 (deflate).
+Читает содержимое файла из zip по центральному каталогу (EOCD). Из нескольких имён `wanted` возвращает первое по порядку `wanted`, а не по порядку в архиве. Поддерживает ZIP32, методы сжатия 0 (хранение) и 8 (deflate), не проверяет CRC. Повтор имени внутри архива выбирает последнюю запись каталога. Неподдерживаемая, слишком большая или повреждённая запись возвращает `null`; ошибка открытия файла не скрывается. Центральный каталог, сжатые данные и распакованная запись ограничены 16 МиБ.
 
 ### `modIdsOf(file: string): string[]`
 
 id модов из jar: из `META-INF/neoforge.mods.toml` или `META-INF/mods.toml` (только разделы `[[mods]]`, не `[[dependencies.*]]`). Для модов Fabric через Sinytra Connector — из `fabric.mod.json`. Возвращает `['tfc']` или `[]`.
 
-### `modInfoOf(file: string): { id: string, version: string } | null`
+### `modInfoOf(file: string): { id: string, version: string | null } | null`
 
 id и версия первого мода jar. Версия берется из TOML, а если содержит `${}` — из `META-INF/MANIFEST.MF` (`Implementation-Version`). Возвращает `null`, если мода не найдено.
 
